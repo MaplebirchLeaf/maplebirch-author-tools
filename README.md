@@ -9,13 +9,13 @@
 发布包包含：
 
 - `[DMPT]-keygen.exe`：生成公私钥和 `auth.json`。
-- `[DMPT]-credential.exe`：使用私钥签发授权凭证。
+- `[DMPT]-credential.exe`：读取 `keys.json`，使用私钥签发授权凭证。
 - `[DMPT]-modpack.exe`：将模组 `.zip` 转换为加密壳 `.modpack`。
 
 ## 工作流程
 
 1. 双击 `[DMPT]-keygen.exe`，生成 `keys.json` 和 `auth.json`。
-2. 双击 `[DMPT]-credential.exe`，用私钥生成授权凭证。
+2. 双击 `[DMPT]-credential.exe`，读取 `keys.json` 生成授权凭证。
 3. 将 `auth.json` 放入原始模组 zip 根目录，或在转换时通过参数提供。
 4. 将模组 `.zip` 拖到 `[DMPT]-modpack.exe` 上，生成加密后的 `.modpack`。
 
@@ -31,7 +31,7 @@
 
 ## auth.json
 
-`auth.json` 用于声明加密模组的公钥和凭证校验信息。转换后它会被放入加密 payload，不会直接暴露在壳包根目录。
+`auth.json` 用于声明加密模组的公钥和凭证校验信息。转换后它会被放入加密 payload，不会直接暴露在壳包根目录。签发凭证不需要读取 `auth.json`，`[DMPT]-credential.exe` 会从 `keys.json` 读取私钥、模组名和授权 key。
 
 完整示例：
 
