@@ -17,13 +17,15 @@
 1. 双击 `[DMPT]-keygen.exe`，生成 `keys.json` 和 `auth.json`。
 2. 双击 `[DMPT]-credential.exe`，读取 `keys.json` 生成授权凭证。
 3. 将 `auth.json` 放入原始模组 zip 根目录，或在转换时通过参数提供。
-4. 将模组 `.zip` 拖到 `[DMPT]-modpack.exe` 上，生成加密后的 `.modpack`。
+4. 将模组 `.zip` 拖到 `[DMPT]-modpack.exe` 上，按命令行提示选择加密模式，生成加密后的 `.modpack`。
+
+拖拽转换时可以直接在命令行里选择是否启用无凭证密码模式、是否指定固定 payload 密码，以及自动生成凭证时使用日刷新或月刷新。也可以在命令行转换时使用 `--no-credential-password` 启用无凭证密码模式。该模式仍会加密 payload，但加密密码会写入 earlyload 解密器，不再要求转换时提供带 `password` 的凭证。可通过 `--encryption-password` 指定固定 payload 密码；未指定时会随机生成。
 
 转换后的 `.modpack` 是一个壳模组：
 
 - 壳包根目录只包含假的 `boot.json`、earlyload 解密器和若干 `.crypt` 分片。
 - 原始 `boot.json`、`auth.json`、脚本、资源等都会进入加密 payload。
-- 玩家首次加载时输入授权凭证，框架验证通过后解密真实模组，并通过 ModLoader 懒加载接口注入。
+- 凭证模式下，玩家首次加载时输入授权凭证，框架验证通过后解密真实模组；无凭证模式下，earlyload 解密器会直接用内嵌密码解密。解密后的真实模组都会通过 ModLoader 懒加载接口注入。
 - 凭证验证失败或关闭弹窗时，框架会禁用该加密模组。
 
 模组名始终读取 zip 内的 `boot.json.name`。
@@ -48,6 +50,7 @@
     "hint": "请输入作者提供的授权凭证。"
   },
   "date": {
+    "period": "day",
     "timezone": "Asia/Hong_Kong",
     "graceDays": 0
   }
@@ -66,6 +69,7 @@
 | `prompt.label` | 否 | 输入框上方文案。 |
 | `prompt.placeholder` | 否 | 输入框占位文案。 |
 | `prompt.hint` | 否 | 弹窗提示文案。 |
+| `date.period` | 否 | 凭证刷新周期：`day` 为日凭证，`month` 为月凭证；默认 `day`。 |
 | `date.timezone` | 否 | 日期凭证使用的时区，默认 `UTC`。 |
 | `date.graceDays` | 否 | 日期宽限天数，默认 `0`。 |
 
@@ -78,7 +82,16 @@
 }
 ```
 
-如果启用了 `date` 配置，凭证必须包含 `date` 字段。若凭证包含 `expiresAt`，过期后会被拒绝。
+如果启用了 `date` 配置，凭证必须包含 `date` 字段。日凭证格式为 `YYYY-MM-DD`，月凭证格式为 `YYYY-MM`。若凭证包含 `expiresAt`，过期后会被拒绝。
+
+生成时可选择刷新周期：
+
+```powershell
+bun run keygen --out keys.json --auth-out auth.json --credential-period month --timezone Asia/Hong_Kong
+bun run credential issue --keys keys.json
+```
+
+`credential` 会默认沿用 `keys.json` 中的刷新周期和时区，也可使用 `--credential-period day|month` 和 `--timezone` 临时覆盖。
 
 ## 说明
 
