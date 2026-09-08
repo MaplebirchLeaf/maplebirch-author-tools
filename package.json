@@ -1,0 +1,25 @@
+{
+  "name": "dol-mod-protection-tools",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DOL Mod Protection Tools",
+  "type": "module",
+  "scripts": {
+    "check": "bunx tsc --noEmit",
+    "keygen": "bun run src/keygen.ts",
+    "credential": "bun run src/credential.ts",
+    "inject": "bun run src/inject-zip.ts",
+    "modpack": "bun run src/zip-to-modpack.ts",
+    "release": "bun run scripts/release.ts"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.7",
+    "@types/bun": "^1.3.14",
+    "@types/node": "^25.2.3",
+    "typescript": "^6.0.3"
+  },
+  "packageManager": "bun@1.3.14"
+}
