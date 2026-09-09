@@ -1,3 +1,5 @@
+// ./src/inject.ts
+
 import AdmZip from 'adm-zip';
 import { credentialDate, generateKeyPair, parseCredential, randomPassword, readPublicKeyFile, signCredential, type AuthConfig, type CredentialPeriod } from './crypto';
 import { updateZipFile } from './modpack';
@@ -14,7 +16,6 @@ export interface InjectOptions {
   subject?: string;
   name?: string;
   injectFile?: string;
-  nonce?: string;
   autoAuth?: boolean;
   credentialPeriod?: CredentialPeriod;
   timezone?: string;
@@ -46,6 +47,17 @@ export interface InjectResult {
   };
 }
 
+type LoaderPrompt = NonNullable<AuthConfig['prompt']> & {
+  name: string;
+};
+
+interface EncryptedPayload {
+  salt: Uint8Array;
+  iv: Uint8Array;
+  iterations: number;
+  ciphertext: Buffer;
+}
+
 export async function injectZip(options: InjectOptions): Promise<InjectResult> {
   const zipBuffer = Buffer.from(await Bun.file(options.input).arrayBuffer());
   const zip = new AdmZip(zipBuffer);
@@ -55,7 +67,6 @@ export async function injectZip(options: InjectOptions): Promise<InjectResult> {
   const boot = JSON.parse(bootEntry.getData().toString('utf8')) as any;
   const modName = readBootModName(boot);
   const injectFile = options.injectFile || 'maplebirch-auth-loader.js';
-
   const authFile = options.authFile || readBootAuthFile(boot) || 'auth.json';
   const loadedAuthConfig = await loadAuthConfig(options, zip, authFile, modName);
   const generated = loadedAuthConfig
@@ -64,6 +75,7 @@ export async function injectZip(options: InjectOptions): Promise<InjectResult> {
       ? await createGeneratedAuth(modName, options.key || 'main', !options.noCredentialPassword, options.credentialPeriod, options.timezone || 'UTC')
       : undefined;
   const authConfig = loadedAuthConfig || generated?.authConfig;
+
   if (!authConfig) throw new Error('缺少 auth.json。请提供 --auth，或使用 --auto-auth 自动生成。');
 
   const subject = authConfig.subject || modName;
@@ -73,26 +85,37 @@ export async function injectZip(options: InjectOptions): Promise<InjectResult> {
   } else {
     const credential = options.credential || generated?.credential;
     if (!credential) throw new Error('缺少凭证。加密转换需要凭证中的 password 作为加密密码。');
-    const parsedCredential = await parseCredential(credential, authConfig.publicKey);
-    if (parsedCredential.valid === false) throw new Error('凭证签名无效');
-    if (parsedCredential.payload.subject !== subject || parsedCredential.payload.key !== authConfig.key) throw new Error('凭证与 auth.json 不匹配');
-    password = parsedCredential.payload.password;
+    const parsed = await parseCredential(credential, authConfig.publicKey);
+    if (parsed.valid === false) throw new Error('凭证签名无效');
+    if (parsed.payload.subject !== subject || parsed.payload.key !== authConfig.key) throw new Error('凭证与 auth.json 不匹配');
+    password = parsed.payload.password;
   }
 
   const maplebirchVersion = options.maplebirchVersion || '>=3.0.0';
   const realZip = updateZipFile(zipBuffer, new Map([[authFile, `${JSON.stringify(authConfig, null, 2)}\n`]]));
+
   const encryptedPayload = await encryptProtectedPayload(authConfig, realZip, password);
   const chunkSize = Math.max(64 * 1024, Math.floor(options.chunkSize || 768 * 1024));
   const chunkPrefix = safeFileName(modName);
+
   const chunks = splitBuffer(encryptedPayload.ciphertext, chunkSize).map((chunk, index) => ({
     path: `${chunkPrefix}.${String(index).padStart(3, '0')}.crypt`,
     chunk
   }));
-  const shellBoot = createShellBoot(boot, modName, injectFile, chunks.map(chunk => chunk.path), maplebirchVersion);
-  const shellZip = new AdmZip();
 
+  const chunkFiles = chunks.map(chunk => chunk.path);
+  const shellBoot = createShellBoot(boot, modName, injectFile, chunkFiles, maplebirchVersion);
+
+  const prompt: LoaderPrompt = {
+    ...authConfig.prompt,
+    name: authConfig.name || modName
+  };
+
+  const shellZip = new AdmZip();
   for (const chunk of chunks) shellZip.addFile(chunk.path, chunk.chunk);
-  shellZip.addFile(injectFile, Buffer.from(buildInjectScript(modName, injectFile, encryptedPayload, chunks.map(chunk => chunk.path), options.noCredentialPassword ? password : undefined), 'utf8'));
+
+  shellZip.addFile(injectFile, Buffer.from(buildInjectScript(modName, injectFile, encryptedPayload, chunkFiles, prompt, options.noCredentialPassword ? password : undefined), 'utf8'));
+
   shellZip.addFile('boot.json', Buffer.from(`${JSON.stringify(shellBoot, null, 2)}\n`, 'utf8'));
 
   return {
@@ -107,7 +130,7 @@ export async function injectZip(options: InjectOptions): Promise<InjectResult> {
         }
       : undefined,
     report: {
-      changedFiles: ['boot.json', injectFile, ...chunks.map(chunk => chunk.path)],
+      changedFiles: ['boot.json', injectFile, ...chunkFiles],
       boot: {
         scriptFileListEarlyloadAdded: injectFile,
         addonAuthPatched: false,
@@ -129,16 +152,15 @@ function readBootModName(boot: any): string {
 
 function readBootAuthFile(boot: any): string | undefined {
   const addon = Array.isArray(boot.addonPlugin) ? boot.addonPlugin.find((item: any) => item?.modName === 'maplebirch' && item?.addonName === 'maplebirchAddon') : undefined;
+
   const auth = addon?.params?.auth;
   return auth && typeof auth === 'object' && !Array.isArray(auth) && typeof auth.file === 'string' && auth.file.trim() ? auth.file.trim().replace(/\\/g, '/') : undefined;
 }
 
 async function loadAuthConfig(options: InjectOptions, zip: AdmZip, authFile: string, modName: string): Promise<AuthConfig | undefined> {
   if (options.auth) return JSON.parse(await Bun.file(options.auth).text()) as AuthConfig;
-
   const authEntry = zip.getEntry(authFile);
   if (authEntry) return JSON.parse(authEntry.getData().toString('utf8')) as AuthConfig;
-
   if (!options.publicKey && !options.key) return undefined;
   if (!options.publicKey || !options.key) throw new Error('未提供 auth.json 时，--public-key 和 --key 必须同时使用');
 
@@ -155,42 +177,76 @@ async function createGeneratedAuth(modName: string, key: string, issueCredential
   const password = randomPassword();
   const authConfig: AuthConfig = {
     key,
-    name: modName,
     subject: modName,
+    name: modName,
     publicKey: keys.publicKeySpki,
-    date: credentialPeriod ? { period: credentialPeriod, timezone } : undefined
+    date: credentialPeriod
+      ? {
+          period: credentialPeriod,
+          timezone
+        }
+      : undefined
   };
   const credential = issueCredential
-    ? await signCredential({ subject: modName, key, password, date: credentialPeriod ? credentialDate(timezone, credentialPeriod) : undefined }, keys.privateKey)
+    ? await signCredential(
+        {
+          subject: modName,
+          key,
+          password,
+          date: credentialPeriod ? credentialDate(timezone, credentialPeriod) : undefined
+        },
+        keys.privateKey
+      )
     : undefined;
-  return { keys: { ...keys, subject: modName, key, name: modName, credentialPeriod, timezone: credentialPeriod ? timezone : undefined }, authConfig, credential };
+  return {
+    keys: {
+      ...keys,
+      subject: modName,
+      key,
+      name: modName,
+      password,
+      credentialPeriod,
+      timezone: credentialPeriod ? timezone : undefined
+    },
+    authConfig,
+    credential
+  };
 }
 
 function patchDependenceInfo(boot: any, version: string): boolean {
   const list = Array.isArray(boot.dependenceInfo) ? boot.dependenceInfo : [];
   boot.dependenceInfo = list;
   const existing = list.find((item: any) => String(item?.modName || '').toLowerCase() === 'maplebirch');
+
   if (existing) {
     if (!existing.version) existing.version = version;
     return false;
   }
-  list.push({ modName: 'maplebirch', version });
+
+  list.push({
+    modName: 'maplebirch',
+    version
+  });
+
   return true;
 }
 
-function buildInjectScript(modName: string, injectFile: string, payload: EncryptedPayload, chunks: string[], embeddedPassword?: string): string {
-  const source = minifyInjectSource(createReadableInjectSource(modName, payload, chunks, embeddedPassword));
+function buildInjectScript(modName: string, injectFile: string, payload: EncryptedPayload, chunks: string[], prompt: LoaderPrompt, embeddedPassword?: string): string {
+  const source = createReadableInjectSource(modName, payload, chunks, prompt, embeddedPassword).trim();
+
   const key = `dol-mod-protection-tools:${modName}:${injectFile}`;
   const encoded = xorBase64(source, key);
   return `(()=>{const d=${JSON.stringify(encoded)},k=new TextEncoder().encode(${JSON.stringify(key)}),b=Uint8Array.from(atob(d),c=>c.charCodeAt(0));for(let i=0;i<b.length;i++)b[i]^=k[i%k.length];return new Function("return "+new TextDecoder().decode(b))()})();`;
 }
 
-function createReadableInjectSource(modName: string, payload: EncryptedPayload, chunks: string[], embeddedPassword?: string): string {
+function createReadableInjectSource(modName: string, payload: EncryptedPayload, chunks: string[], prompt: LoaderPrompt, embeddedPassword?: string): string {
   return `
     (async () => {
       const modName = ${JSON.stringify(modName)};
       const chunks = ${JSON.stringify(chunks)};
+      const prompt = ${JSON.stringify(prompt)};
       const embeddedPassword = ${JSON.stringify(embeddedPassword)};
+      const cache = embeddedPassword ? undefined : { subject: "maplebirch-encrypted:" + modName, key: "payload" };
       const salt = ${JSON.stringify(encodeBase64(payload.salt))};
       const iv = ${JSON.stringify(encodeBase64(payload.iv))};
       const iterations = ${payload.iterations};
@@ -203,11 +259,19 @@ function createReadableInjectSource(modName: string, payload: EncryptedPayload, 
 
       try {
         if (!modUtils) return await fail("modUtils not found");
-
         const pluginManager = modUtils.getAddonPluginManager?.();
-        const addon = pluginManager?.getAddonPlugin?.("maplebirch", "maplebirchAddon");
+        const addon = pluginManager?.getAddonPlugin?.(
+          "maplebirch",
+          "maplebirchAddon"
+        );
         const loadCrypt = addon?.loadCrypt?.bind(addon);
-        if (!loadCrypt) return await fail("maplebirchAddon.loadCrypt not found", { hasPluginManager: Boolean(pluginManager), hasAddon: Boolean(addon) });
+
+        if (!loadCrypt) {
+          return await fail("maplebirchAddon.loadCrypt not found", {
+            hasPluginManager: Boolean(pluginManager),
+            hasAddon: Boolean(addon)
+          });
+        }
 
         const modLoader = modUtils.getModLoader?.();
         const modZip = modLoader?.getModZip?.(modName);
@@ -215,7 +279,11 @@ function createReadableInjectSource(modName: string, payload: EncryptedPayload, 
 
         const b64 = value => Uint8Array.from(atob(value), char => char.charCodeAt(0));
         const concat = parts => {
-          const total = parts.reduce((sum, part) => sum + part.length, 0);
+          const total = parts.reduce(
+            (sum, part) => sum + part.length,
+            0
+          );
+
           const out = new Uint8Array(total);
           let offset = 0;
           for (const part of parts) {
@@ -225,8 +293,28 @@ function createReadableInjectSource(modName: string, payload: EncryptedPayload, 
           return out;
         };
         const derive = async password => {
-          const keyMaterial = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
-          return await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64(salt), iterations, hash: "SHA-256" }, keyMaterial, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+          const keyMaterial = await crypto.subtle.importKey(
+            "raw",
+            new TextEncoder().encode(password),
+            "PBKDF2",
+            false,
+            ["deriveKey"]
+          );
+          return await crypto.subtle.deriveKey(
+            {
+              name: "PBKDF2",
+              salt: b64(salt),
+              iterations,
+              hash: "SHA-256"
+            },
+            keyMaterial,
+            {
+              name: "AES-GCM",
+              length: 256
+            },
+            false,
+            ["decrypt"]
+          );
         };
         const readChunk = async file => {
           const entry = modZip.zip.file?.(file);
@@ -235,23 +323,51 @@ function createReadableInjectSource(modName: string, payload: EncryptedPayload, 
         };
         const openPayload = async password => {
           const cipher = concat(await Promise.all(chunks.map(readChunk)));
-          const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(iv) }, await derive(password), cipher));
-          const view = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
+
+          const plain = new Uint8Array(
+            await crypto.subtle.decrypt(
+              {
+                name: "AES-GCM",
+                iv: b64(iv)
+              },
+              await derive(password),
+              cipher
+            )
+          );
+
+          const view = new DataView(
+            plain.buffer,
+            plain.byteOffset,
+            plain.byteLength
+          );
+
           const headerLength = view.getUint32(0, true);
           const headerStart = 4;
           const headerEnd = headerStart + headerLength;
-          const auth = JSON.parse(new TextDecoder().decode(plain.subarray(headerStart, headerEnd)));
-          return { auth, zip: plain.subarray(headerEnd) };
+
+          const auth = JSON.parse(
+            new TextDecoder().decode(
+              plain.subarray(headerStart, headerEnd)
+            )
+          );
+
+          return {
+            auth,
+            zip: plain.subarray(headerEnd)
+          };
         };
 
         return await loadCrypt({
           modName,
-          cache: { subject: "maplebirch-encrypted:" + modName, key: "payload" },
-          prompt: { name: modName },
+          cache,
+          prompt,
           password: embeddedPassword,
           decrypt: async password => {
-            const opened = await openPayload(embeddedPassword || password);
-            return { auth: opened.auth, data: opened.zip };
+            const opened = await openPayload(password);
+            return {
+              auth: opened.auth,
+              data: opened.zip
+            };
           }
         });
       } catch (error) {
@@ -259,13 +375,6 @@ function createReadableInjectSource(modName: string, payload: EncryptedPayload, 
       }
     })();
   `;
-}
-
-interface EncryptedPayload {
-  salt: Uint8Array;
-  iv: Uint8Array;
-  iterations: number;
-  ciphertext: Buffer;
 }
 
 async function encryptProtectedPayload(auth: AuthConfig, zipBuffer: Buffer, password: string): Promise<EncryptedPayload> {
@@ -278,9 +387,37 @@ async function encryptProtectedPayload(auth: AuthConfig, zipBuffer: Buffer, pass
   plain.set(header, 4);
   plain.set(zipBuffer, 4 + header.length);
   const keyMaterial = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
-  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, keyMaterial, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
-  const ciphertext = Buffer.from(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
-  return { salt, iv, iterations, ciphertext };
+  const key = await crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt,
+      iterations,
+      hash: 'SHA-256'
+    },
+    keyMaterial,
+    {
+      name: 'AES-GCM',
+      length: 256
+    },
+    false,
+    ['encrypt']
+  );
+  const ciphertext = Buffer.from(
+    await crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv
+      },
+      key,
+      plain
+    )
+  );
+  return {
+    salt,
+    iv,
+    iterations,
+    ciphertext
+  };
 }
 
 function splitBuffer(buffer: Buffer, chunkSize: number): Buffer[] {
@@ -328,13 +465,4 @@ function xorBase64(value: string, key: string): string {
   const keyBytes = new TextEncoder().encode(key);
   for (let i = 0; i < bytes.length; i++) bytes[i] ^= keyBytes[i % keyBytes.length];
   return Buffer.from(bytes).toString('base64');
-}
-
-function minifyInjectSource(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/.*$/gm, '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*([{}()[\];,:?=+\-*/<>|&])\s*/g, '$1')
-    .trim();
 }

@@ -6,18 +6,26 @@
 
 ## 工具
 
-发布包包含：
+发布包按平台分别提供。Windows x64 包含：
 
 - `[DMPT]-keygen.exe`：生成公私钥和 `auth.json`。
 - `[DMPT]-credential.exe`：读取 `keys.json`，使用私钥签发授权凭证。
 - `[DMPT]-modpack.exe`：将模组 `.zip` 转换为加密壳 `.modpack`。
 
+Linux x64 包含相同的三个原生独立可执行文件，以及便于启动的：
+
+- `[DMPT]-keygen.sh`
+- `[DMPT]-credential.sh`
+- `[DMPT]-modpack.sh`
+
+Linux 首次解压后执行 `chmod +x ./*.sh`，再运行对应的 `.sh`。启动脚本会调用同目录内已编译的原生程序，不需要另外安装 Bun。
+
 ## 工作流程
 
-1. 双击 `[DMPT]-keygen.exe`，生成 `keys.json` 和 `auth.json`。
-2. 双击 `[DMPT]-credential.exe`，读取 `keys.json` 生成授权凭证。
+1. 运行 `[DMPT]-keygen.exe`（Linux 使用 `[DMPT]-keygen.sh`），生成 `keys.json` 和 `auth.json`。
+2. 运行 `[DMPT]-credential.exe`（Linux 使用 `[DMPT]-credential.sh`），读取 `keys.json` 生成授权凭证。
 3. 将 `auth.json` 放入原始模组 zip 根目录，或在转换时通过参数提供。
-4. 将模组 `.zip` 拖到 `[DMPT]-modpack.exe` 上，按命令行提示选择加密模式，生成加密后的 `.modpack`。
+4. Windows 可将模组 `.zip` 拖到 `[DMPT]-modpack.exe` 上；Linux 运行 `[DMPT]-modpack.sh` 并按提示选择，生成加密后的 `.modpack`。
 
 拖拽转换时可以直接在命令行里选择是否启用无凭证密码模式、是否指定固定 payload 密码，以及自动生成凭证时使用日刷新或月刷新。也可以在命令行转换时使用 `--no-credential-password` 启用无凭证密码模式。该模式仍会加密 payload，但加密密码会写入 earlyload 解密器，不再要求转换时提供带 `password` 的凭证。可通过 `--encryption-password` 指定固定 payload 密码；未指定时会随机生成。
 
@@ -29,7 +37,7 @@
 - 凭证验证失败或关闭弹窗时，框架会禁用该加密模组。
 
 模组名始终读取 zip 内的 `boot.json.name`。
-发布包不包含源代码。凭证只能由私钥签发，不能从凭证反推出私钥。
+发布包不包含源代码，也不需要安装 Bun。凭证只能由私钥签发，不能从凭证反推出私钥。
 
 ## auth.json
 
@@ -59,19 +67,19 @@
 
 字段说明：
 
-| 字段 | 必填 | 说明 |
-| :--- | :--- | :--- |
-| `key` | 是 | 凭证标识，必须和签发凭证时的 `key` 一致。 |
-| `publicKey` | 是 | 用于校验凭证签名的公钥，支持 SPKI Base64 字符串或 WebCrypto JWK 对象。 |
-| `subject` | 否 | 凭证绑定对象，默认使用 `boot.json.name`。签发凭证时的 `subject` 必须与这里一致。 |
-| `name` | 否 | 弹窗中显示的模组名称。 |
-| `prompt.title` | 否 | 弹窗标题。 |
-| `prompt.label` | 否 | 输入框上方文案。 |
-| `prompt.placeholder` | 否 | 输入框占位文案。 |
-| `prompt.hint` | 否 | 弹窗提示文案。 |
-| `date.period` | 否 | 凭证刷新周期：`day` 为日凭证，`month` 为月凭证；默认 `day`。 |
-| `date.timezone` | 否 | 日期凭证使用的时区，默认 `UTC`。 |
-| `date.graceDays` | 否 | 日期宽限天数，默认 `0`。 |
+| 字段                 | 必填 | 说明                                                                             |
+| :------------------- | :--- | :------------------------------------------------------------------------------- |
+| `key`                | 是   | 凭证标识，必须和签发凭证时的 `key` 一致。                                        |
+| `publicKey`          | 是   | 用于校验凭证签名的公钥，支持 SPKI Base64 字符串或 WebCrypto JWK 对象。           |
+| `subject`            | 否   | 凭证绑定对象，默认使用 `boot.json.name`。签发凭证时的 `subject` 必须与这里一致。 |
+| `name`               | 否   | 弹窗中显示的模组名称。                                                           |
+| `prompt.title`       | 否   | 弹窗标题。                                                                       |
+| `prompt.label`       | 否   | 输入框上方文案。                                                                 |
+| `prompt.placeholder` | 否   | 输入框占位文案。                                                                 |
+| `prompt.hint`        | 否   | 弹窗提示文案。                                                                   |
+| `date.period`        | 否   | 凭证刷新周期：`day` 为日凭证，`month` 为月凭证；默认 `day`。                     |
+| `date.timezone`      | 否   | 日期凭证使用的时区，默认 `UTC`。                                                 |
+| `date.graceDays`     | 否   | 日期宽限天数，默认 `0`。                                                         |
 
 最小配置：
 

@@ -1,100 +1,138 @@
 import AdmZip from 'adm-zip';
-import { mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { chmod, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
-const rootDir = path.join(import.meta.dir, '..');
-const releaseDir = path.join(rootDir, 'release');
-const packageDir = path.join(releaseDir, 'dol-mod-protection-tools');
-
-await rm(packageDir, { recursive: true, force: true });
-await mkdir(packageDir, { recursive: true });
-
-await Bun.$`bun build --compile src/keygen.ts --outfile dist/[DMPT]-keygen.exe`.quiet();
-await Bun.$`bun build --compile src/credential.ts --outfile dist/[DMPT]-credential.exe`.quiet();
-await Bun.$`bun build --compile src/zip-to-modpack.ts --outfile dist/[DMPT]-modpack.exe`.quiet();
-
-const files = [
-  ['dist/[DMPT]-keygen.exe', '[DMPT]-keygen.exe'],
-  ['dist/[DMPT]-credential.exe', '[DMPT]-credential.exe'],
-  ['dist/[DMPT]-modpack.exe', '[DMPT]-modpack.exe']
-] as const;
-
-for (const [from, to] of files) {
-  await Bun.write(path.join(packageDir, to), Bun.file(path.join(rootDir, from)));
+interface Tool {
+  entrypoint: string;
+  name: string;
+  summary: string;
 }
 
-await Bun.write(
-  path.join(packageDir, 'README.txt'),
-  [
+interface ReleaseTarget {
+  bunTarget: Bun.Build.CompileTarget;
+  directory: string;
+  archive: string;
+  executableSuffix: string;
+  includeShellLaunchers: boolean;
+}
+
+const rootDir = path.join(import.meta.dir, '..');
+const buildDir = path.join(rootDir, 'dist', 'release-build');
+const releaseDir = path.join(rootDir, 'release');
+
+const tools: Tool[] = [
+  { entrypoint: 'src/keygen.ts', name: '[DMPT]-keygen', summary: '生成 keys.json 和 auth.json。' },
+  { entrypoint: 'src/credential.ts', name: '[DMPT]-credential', summary: '读取 keys.json，生成或解析凭证。' },
+  { entrypoint: 'src/zip-to-modpack.ts', name: '[DMPT]-modpack', summary: '把模组 zip 转换为加密的 .modpack。' }
+];
+
+const targets: ReleaseTarget[] = [
+  {
+    bunTarget: 'bun-windows-x64-baseline',
+    directory: 'windows-x64',
+    archive: 'dol-mod-protection-tools-windows-x64.zip',
+    executableSuffix: '.exe',
+    includeShellLaunchers: false
+  },
+  {
+    bunTarget: 'bun-linux-x64-baseline',
+    directory: 'linux-x64',
+    archive: 'dol-mod-protection-tools-linux-x64.zip',
+    executableSuffix: '',
+    includeShellLaunchers: true
+  }
+];
+
+await rm(buildDir, { recursive: true, force: true });
+await mkdir(buildDir, { recursive: true });
+await mkdir(releaseDir, { recursive: true });
+
+for (const target of targets) await buildTarget(target);
+
+await rm(buildDir, { recursive: true, force: true });
+
+async function buildTarget(target: ReleaseTarget): Promise<void> {
+  const packageDir = path.join(buildDir, target.directory, 'dol-mod-protection-tools');
+  await mkdir(packageDir, { recursive: true });
+
+  for (const tool of tools) {
+    const executableName = `${tool.name}${target.executableSuffix}`;
+    const executablePath = path.join(packageDir, executableName);
+    const result = await Bun.build({
+      entrypoints: [path.join(rootDir, tool.entrypoint)],
+      compile: {
+        target: target.bunTarget,
+        outfile: executablePath,
+        autoloadBunfig: false,
+        autoloadDotenv: false,
+        autoloadPackageJson: false
+      },
+      minify: true
+    });
+    if (!result.success) throw new AggregateError(result.logs, `${target.directory} 的 ${tool.name} 编译失败`);
+
+    if (target.includeShellLaunchers) {
+      const launcherPath = path.join(packageDir, `${tool.name}.sh`);
+      await Bun.write(launcherPath, createShellLauncher(tool.name));
+      await chmod(launcherPath, 0o755);
+    }
+  }
+
+  await Bun.write(path.join(packageDir, 'README.txt'), createReleaseReadme(target));
+  const archivePath = path.join(releaseDir, target.archive);
+  await writeZip(packageDir, archivePath);
+  console.log(`已生成发布包: ${archivePath}`);
+}
+
+function createShellLauncher(executableName: string): string {
+  return `#!/bin/sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$SCRIPT_DIR/${executableName}" "$@"
+`;
+}
+
+function createReleaseReadme(target: ReleaseTarget): string {
+  const suffix = target.includeShellLaunchers ? '.sh' : '.exe';
+  const launch = target.includeShellLaunchers ? '先执行 chmod +x ./*.sh，再运行对应的 .sh 文件。' : '双击运行，或在命令行中执行。';
+  return [
     'DOL Mod Protection Tools',
     '',
-    '1. [DMPT]-keygen.exe',
-    '   双击运行。生成 keys.json 和 auth.json。',
+    `平台: ${target.directory}`,
+    launch,
     '',
-    '2. [DMPT]-credential.exe',
-    '   双击运行。生成或解析凭证。推荐直接使用 keys.json。',
+    ...tools.flatMap((tool, index) => [`${index + 1}. ${tool.name}${suffix}`, `   ${tool.summary}`, '']),
+    '典型流程:',
+    `1. 运行 ${tools[0].name}${suffix}，妥善保存包含私钥和 payload 密码的 keys.json。`,
+    `2. 运行 ${tools[1].name}${suffix}，使用同一 keys.json 签发凭证。`,
+    `3. 运行 ${tools[2].name}${suffix}，将原始模组 zip 转换为 .modpack。`,
     '',
-    '3. [DMPT]-modpack.exe',
-    '   把其它作者的模组 .zip 拖到它上面，或双击后按提示选择加密模式。',
-    '   会生成 .modpack，也会生成用于检查的注入测试 zip。',
-    '   如果拖拽转换时缺少 auth.json，会自动生成密钥、凭证、auth.json 和 modpack。',
-    '   拖拽转换时可直接选择是否启用无凭证密码模式，以及自动生成凭证时使用日刷新或月刷新。',
-    '   命令行转换可使用 --no-credential-password 启用无凭证密码模式；仍会加密 payload，但不再要求玩家输入带 password 的凭证。',
-    '   可配合 --encryption-password 指定固定 payload 密码；未指定时会随机生成。',
-    '',
-    'auth.json 完整示例:',
-    '{',
-    '  "key": "main",',
-    '  "subject": "MyMod",',
-    '  "name": "My Mod",',
-    '  "publicKey": "BASE64_SPKI_PUBLIC_KEY",',
-    '  "prompt": {',
-    '    "title": "授权验证",',
-    '    "label": "请输入 My Mod 的授权凭证",',
-    '    "placeholder": "maplebirch-auth.<payload>.<signature>",',
-    '    "hint": "请粘贴作者提供的完整授权凭证。"',
-    '  },',
-    '  "date": {',
-    '    "period": "day",',
-    '    "timezone": "Asia/Hong_Kong",',
-    '    "graceDays": 0',
-    '  }',
-    '}',
-    '',
-    'auth.json 字段:',
-    '- key: 必填，必须和签发凭证时的 key 一致。',
-    '- subject: 可选，凭证绑定对象；未填写时使用模组名。',
-    '- name: 可选，显示名称；也可作为签发工具读取的默认模组名。',
-    '- publicKey: 必填，SPKI Base64 公钥或 WebCrypto JWK 对象。',
-    '- prompt.title / label / placeholder / hint: 可选，授权弹窗文案。',
-    '- date.period: 可选，day 为日凭证，month 为月凭证，默认 day。',
-    '- date.timezone: 可选，日期凭证使用的时区，默认 UTC。',
-    '- date.graceDays: 可选，日期宽限天数，默认 0。',
-    '',
-    '如果启用了 date 配置，凭证必须包含 date 字段；日凭证格式为 YYYY-MM-DD，月凭证格式为 YYYY-MM。',
-    '可使用 --credential-period day|month 和 --timezone 选择刷新周期与时区。',
-    '如果凭证包含 expiresAt，过期后会拒绝解锁。',
-    '',
-    '发布包不包含源代码。',
+    '凭证必须以 maplebirch-auth 开头，并包含与模组加密密码一致的 password。',
+    'keys.json 和私钥不得放进模组或公开发布。',
+    '完整参数和 auth.json 字段说明请查看项目 README。',
     ''
-  ].join('\r\n')
-);
+  ].join(target.includeShellLaunchers ? '\n' : '\r\n');
+}
 
-const zip = new AdmZip();
-await addDir(packageDir, '');
-const zipPath = path.join(releaseDir, 'dol-mod-protection-tools.zip');
-zip.writeZip(zipPath);
-await rm(packageDir, { recursive: true, force: true });
-console.log(`已生成发布包: ${zipPath}`);
+async function writeZip(sourceDir: string, archivePath: string): Promise<void> {
+  const zip = new AdmZip();
+  await addDirectory(zip, sourceDir, 'dol-mod-protection-tools');
+  zip.writeZip(archivePath);
+}
 
-async function addDir(dir: string, base: string): Promise<void> {
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    const rel = `${base}/${entry.name}`;
-    if (entry.isDirectory()) {
-      await addDir(full, rel);
-      continue;
+async function addDirectory(zip: AdmZip, directory: string, archiveDirectory: string): Promise<void> {
+  const entries = await readdir(directory, { withFileTypes: true });
+  entries.sort((left, right) => left.name.localeCompare(right.name));
+
+  for (const entry of entries) {
+    const sourcePath = path.join(directory, entry.name);
+    const archivePath = path.posix.join(archiveDirectory, entry.name);
+    if (entry.isDirectory()) await addDirectory(zip, sourcePath, archivePath);
+    else if (entry.isFile()) {
+      const sourceStat = await stat(sourcePath);
+      const archiveMode = path.extname(archivePath) === '.txt' ? 0o644 : sourceStat.mode & 0o111 ? 0o755 : 0o644;
+      zip.addFile(archivePath, Buffer.from(await Bun.file(sourcePath).arrayBuffer()), '', archiveMode);
     }
-    if ((await stat(full)).isFile()) zip.addFile(rel, Buffer.from(await Bun.file(full).arrayBuffer()));
   }
 }

@@ -127,7 +127,14 @@ function createModMeta(modName: string, boot: PaddedData, files: PackedFile[], t
 }
 
 function buildModPack(parts: ReturnType<typeof createParts>): Buffer {
-  const size = parts.magic.paddedDataLength + BLOCK_SIZE + parts.meta.paddedDataLength + parts.boot.paddedDataLength + parts.files.reduce((sum, file) => sum + file.paddedDataLength, 0) + parts.tree.paddedDataLength + 8;
+  const size =
+    parts.magic.paddedDataLength +
+    BLOCK_SIZE +
+    parts.meta.paddedDataLength +
+    parts.boot.paddedDataLength +
+    parts.files.reduce((sum, file) => sum + file.paddedDataLength, 0) +
+    parts.tree.paddedDataLength +
+    8;
   const buffer = new Uint8Array(size);
   const view = new DataView(buffer.buffer);
   let offset = 0;
@@ -159,7 +166,11 @@ function serializeBsonDocument(value: Record<string, any>): Uint8Array {
 
   for (const [key, item] of Object.entries(value)) {
     if (item === undefined) continue;
-    push(Uint8Array.of(typeof item === 'string' ? 0x02 : typeof item === 'number' ? 0x10 : typeof item === 'boolean' ? 0x08 : item && typeof item === 'object' && !Array.isArray(item) ? 0x03 : failBson(key)));
+    push(
+      Uint8Array.of(
+        typeof item === 'string' ? 0x02 : typeof item === 'number' ? 0x10 : typeof item === 'boolean' ? 0x08 : item && typeof item === 'object' && !Array.isArray(item) ? 0x03 : failBson(key)
+      )
+    );
     push(TEXT_ENCODER.encode(`${key}\0`));
     if (typeof item === 'string') {
       const content = TEXT_ENCODER.encode(item);

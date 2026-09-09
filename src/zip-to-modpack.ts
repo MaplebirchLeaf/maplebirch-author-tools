@@ -30,14 +30,11 @@ const draggedZip = cliArgs.length === 1 && Boolean(args[0]?.toLowerCase().endsWi
 const interactive = cliArgs.length === 0 || draggedZip;
 const input = draggedZip ? args[0] : interactive ? await ask('输入 zip 文件') : opt(options, 'input') || args[0];
 if (!input) throw new Error('缺少输入 zip 文件。可使用 --input mod.zip，或把 zip 拖到转换工具上。');
-const noCredentialPassword =
-  flag(options, 'noCredentialPassword') || (interactive ? (await ask('启用无凭证模式（内嵌密码，不弹凭证窗口）？y/N', 'N')).toLowerCase() === 'y' : false);
-const encryptionPassword =
-  opt(options, 'encryptionPassword') || (noCredentialPassword && interactive ? await ask('固定加密密码，留空则随机生成') : undefined);
+const noCredentialPassword = flag(options, 'noCredentialPassword') || (interactive ? (await ask('启用无凭证模式（内嵌密码，不弹凭证窗口）？y/N', 'N')).toLowerCase() === 'y' : false);
+const encryptionPassword = opt(options, 'encryptionPassword') || (noCredentialPassword && interactive ? await ask('固定加密密码，留空则随机生成') : undefined);
 const credentialFromPrompt = interactive && !noCredentialPassword ? await ask('凭证内容，使用 --auto-auth 可留空') : undefined;
 const autoAuth = flag(options, 'autoAuth') || draggedZip || (interactive ? (await ask('缺少 auth.json 时是否自动生成密钥？Y/n', 'Y')).toLowerCase() !== 'n' : false);
-const credentialPeriodInput =
-  opt(options, 'credentialPeriod') || (autoAuth && interactive && !noCredentialPassword ? await ask('凭证刷新周期 none/day/month', 'day') : undefined);
+const credentialPeriodInput = opt(options, 'credentialPeriod') || (autoAuth && interactive && !noCredentialPassword ? await ask('凭证刷新周期 none/day/month', 'day') : undefined);
 const timezone = opt(options, 'timezone') || (credentialPeriodInput && credentialPeriodInput !== 'none' && interactive ? await ask('凭证时区', 'Asia/Hong_Kong') : undefined);
 const writeTestZip = interactive ? (await ask('是否同时生成注入测试 zip？Y/n', 'Y')).toLowerCase() !== 'n' : draggedZip;
 const out = opt(options, 'out') || input.replace(/\.zip$/i, '.modpack');
@@ -58,7 +55,6 @@ const injected = await injectZip({
   subject: opt(options, 'subject'),
   name: opt(options, 'name'),
   injectFile: opt(options, 'injectFile'),
-  nonce: opt(options, 'nonce'),
   chunkSize,
   autoAuth
 });
